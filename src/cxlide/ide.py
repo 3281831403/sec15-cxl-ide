@@ -77,11 +77,13 @@ def parse_stream(stream):
     if not isinstance(stream, dict) or set(stream) != STREAM_FIELDS:
         raise ValueError(ERROR)
     stream_id = _hex(stream["stream_id"], 4)
-    if not isinstance(stream["mode"], str):
+    if stream["mode"] not in MODES:
         raise ValueError(ERROR)
     key_id = _hex(stream["key_id"], 8)
     epoch = _hex(stream["epoch"], 4)
     iv_seed = _hex(stream["iv_seed"], 16)
+    if iv_seed == "0" * 16:
+        raise ValueError(ERROR)
     return {
         "stream_id": stream_id,
         "mode": stream["mode"],
@@ -97,7 +99,7 @@ def parse_key(material, mode="standard"):
         raise ValueError(ERROR)
     if not isinstance(material, str) or not material.isascii():
         raise ValueError(ERROR)
-    if len(material) not in (32, 64):
+    if len(material) not in LENGTHS[mode]:
         raise ValueError(ERROR)
     if any(char not in HEX for char in material):
         raise ValueError(ERROR)
@@ -113,8 +115,9 @@ def initial_vector(stream, counter):
             "iv",
             folded["stream_id"],
             folded["key_id"],
-            folded["iv_seed"],
             folded["epoch"],
+            folded["iv_seed"],
+            "%08x" % tick,
         )
     )
     return hashlib.sha256(material.encode("ascii")).hexdigest()[:16]
@@ -127,6 +130,8 @@ def derive_key(stream, material):
     salt = "|".join(
         (
             "cxl-ide",
+            folded["mode"],
+            folded["stream_id"],
             folded["key_id"],
             folded["epoch"],
             secret,
@@ -147,10 +152,10 @@ def replay(window, sequence):
         if shift >= WINDOW:
             updated = 1
         else:
-            updated = (bits << shift) | 1
+            updated = ((bits << shift) | 1) & 0xFF
         return {"highest": seq, "bits": updated, "accepted": True, "reason": ""}
     offset = highest - seq
-    if offset > WINDOW:
+    if offset >= WINDOW:
         return {"highest": highest, "bits": bits, "accepted": False, "reason": "stale"}
     if bits >> offset & 1:
         return {"highest": highest, "bits": bits, "accepted": False, "reason": "replay"}
@@ -169,7 +174,7 @@ def _reject(stage, reason):
         "reason": reason,
         "stages": list(STAGES[: STAGES.index(stage) + 1]),
         "stream": "",
-        "key": "0" * 64,
+        "key": "",
         "iv": "",
         "window": {"highest": 0, "bits": 0},
         "accepted": False,
